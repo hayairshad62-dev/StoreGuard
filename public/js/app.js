@@ -205,9 +205,14 @@ function getSharedAudioCtx() {
 function unlockAlertAudio() {
   try {
     const ctx = getSharedAudioCtx();
-    if (!ctx) return;
+    if (!ctx) return false;
     if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+      ctx.resume().then(() => {
+        const bar = $('#alertEnableBar');
+        if (bar && ctx.state === 'running' && (!('Notification' in window) || Notification.permission !== 'default')) {
+          bar.remove();
+        }
+      }).catch(() => {});
     }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -216,21 +221,24 @@ function unlockAlertAudio() {
     gain.connect(ctx.destination);
     osc.start(ctx.currentTime);
     osc.stop(ctx.currentTime + 0.02);
+    return ctx.state === 'running';
   } catch {
-    // Ignore audio context block
+    return false;
   }
 }
 
 document.addEventListener('pointerdown', unlockAlertAudio, { passive: true });
+document.addEventListener('touchstart', unlockAlertAudio, { passive: true });
 document.addEventListener('keydown', unlockAlertAudio, { passive: true });
 
 async function playAlertBuzzer() {
   try {
     const ctx = getSharedAudioCtx();
-    if (!ctx) return;
+    if (!ctx) return false;
     if (ctx.state === 'suspended') {
       await ctx.resume().catch(() => {});
     }
+    if (ctx.state !== 'running') return false;
     const now = ctx.currentTime + 0.02;
     [980, 740, 980, 740].forEach((freq, i) => {
       const t0 = now + i * 0.22;
@@ -239,19 +247,40 @@ async function playAlertBuzzer() {
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(freq, t0);
       gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.linearRampToValueAtTime(0.26, t0 + 0.02);
+      gain.gain.linearRampToValueAtTime(0.28, t0 + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.19);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(t0);
       osc.stop(t0 + 0.20);
     });
+    return true;
   } catch {
-    // Ignore audio context block
+    return false;
   }
 }
 
 const notifiedIncidentIds = new Set();
+
+function hydrateProtectedImages(root = document) {
+  root.querySelectorAll('img[data-auth-src]').forEach((imgEl) => {
+    const src = imgEl.getAttribute('data-auth-src');
+    if (src) loadProtectedImage(imgEl, src);
+  });
+}
+
+async function ensureServiceWorkerReady() {
+  if (!('serviceWorker' in navigator)) return null;
+  try {
+    let reg = await navigator.serviceWorker.getRegistration('/');
+    if (!reg) {
+      reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    }
+    return await navigator.serviceWorker.ready;
+  } catch {
+    return null;
+  }
+}
 
 async function ensureNotificationPermission() {
   if (!('Notification' in window)) return 'unsupported';
@@ -328,70 +357,242 @@ async function unregisterFcmPush() {
   }).catch(() => {});
 }
 
-function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { enabled: true, vibration: true, flashing: true } }) {
+function getAlertSeenKey(userId) {
+  return `sgAlertedIds_${userId || 'anon'}`;
+}
+
+function wasIncidentAlerted(userId, incidentId) {
+  if (!incidentId) return false;
+  if (notifiedIncidentIds.has(incidentId)) return true;
+  try {
+    const raw = localStorage.getItem(getAlertSeenKey(userId));
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) && arr.includes(incidentId);
+  } catch {
+    return false;
+  }
+}
+
+function markIncidentAlerted(userId, incidentId) {
+  if (!incidentId) return;
+  notifiedIncidentIds.add(incidentId);
+  try {
+    const key = getAlertSeenKey(userId);
+    const raw = localStorage.getItem(key);
+    const arr = raw ? JSON.parse(raw) : [];
+    const next = Array.isArray(arr) ? arr.filter((x) => x !== incidentId) : [];
+    next.push(incidentId);
+    if (next.length > 100) next.splice(0, next.length - 100);
+    localStorage.setItem(key, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function showLiveAlertPopup({ title, body, incidentId = '', snapshotUrl = '' }) {
+  const appEl = $('#app');
+  if (!appEl || page === 'login' || page === 'signup' || page === 'index' || page === 'forgot') return;
+  let banner = $('#liveAlertBanner');
+  if (banner) banner.remove();
+  banner = document.createElement('section');
+  banner.id = 'liveAlertBanner';
+  banner.className = 'live-alert-banner';
+  const imgUrl = snapshotUrl ? `${API_BASE}${snapshotUrl}` : '';
+  banner.innerHTML = `
+    <div class="live-alert-head">
+      <span class="badge danger">LIVE THEFT ALERT</span>
+      <button class="btn btn-outline btn-sm" id="dismissLiveAlert" type="button" style="width:auto;padding:4px 9px">Dismiss</button>
+    </div>
+    <strong style="display:block;font-size:15px;margin-bottom:3px">${esc(title)}</strong>
+    <p class="muted" style="margin:0">${esc(body)}</p>
+    ${imgUrl ? `<img id="liveAlertFrameImg" src="${esc(imgUrl)}" data-auth-src="${esc(snapshotUrl)}" alt="Detected incident frame">` : ''}
+    <div class="camera-actions" style="margin-top:8px">
+      ${incidentId ? `<a class="btn btn-sm" href="incident-details.html?id=${encodeURIComponent(incidentId)}" style="text-decoration:none">Open theft frame & review</a>` : ''}
+      <button class="btn btn-outline btn-sm" id="replaySirenBtn" type="button">Sound siren</button>
+    </div>`;
+
+  const headerEl = appEl.querySelector('.page-header');
+  if (headerEl && headerEl.nextSibling) {
+    appEl.insertBefore(banner, headerEl.nextSibling);
+  } else {
+    appEl.prepend(banner);
+  }
+  const frameImg = $('#liveAlertFrameImg', banner);
+  if (frameImg && snapshotUrl) {
+    loadProtectedImage(frameImg, snapshotUrl);
+  }
+  $('#dismissLiveAlert', banner).onclick = () => banner.remove();
+  $('#replaySirenBtn', banner).onclick = async () => {
+    unlockAlertAudio();
+    await playAlertBuzzer();
+  };
+}
+
+async function triggerLocalAlertFeedback({
+  title,
+  body,
+  incidentId = '',
+  snapshotUrl = '',
+  userId = '',
+  prefs = { enabled: true, vibration: true, flashing: true }
+}) {
   if (incidentId) {
-    if (notifiedIncidentIds.has(incidentId)) return;
-    notifiedIncidentIds.add(incidentId);
+    if (userId ? wasIncidentAlerted(userId, incidentId) : notifiedIncidentIds.has(incidentId)) return;
+    if (userId) markIncidentAlerted(userId, incidentId);
+    else notifiedIncidentIds.add(incidentId);
   }
   if (!prefs.enabled) return;
+
   toast(`${title} — ${body}`);
+  showLiveAlertPopup({ title, body, incidentId, snapshotUrl });
   playAlertBuzzer();
-  if (prefs.vibration && navigator.vibrate) navigator.vibrate([200, 100, 200]);
+
+  if (prefs.vibration && navigator.vibrate) navigator.vibrate([250, 100, 250, 100, 250]);
   if (prefs.flashing) {
     const appEl = $('#app');
     appEl?.classList.remove('flash-alert');
     void appEl?.offsetWidth;
     appEl?.classList.add('flash-alert');
   }
+
   if ('Notification' in window && Notification.permission === 'granted') {
+    const targetUrl = incidentId ? `/incident-details.html?id=${encodeURIComponent(incidentId)}` : '/home.html';
+    const notifOpts = {
+      body,
+      icon: '/icons/icon-192.png',
+      ...(snapshotUrl ? { image: `${API_BASE}${snapshotUrl}` } : {}),
+      tag: incidentId || 'storeguard-alert',
+      requireInteraction: true,
+      vibrate: [250, 100, 250],
+      data: { url: targetUrl, incidentId }
+    };
+    let shownViaSw = false;
     try {
-      const n = new Notification(title, {
-        body,
-        tag: incidentId || 'storeguard-alert'
-      });
-      if (incidentId) {
-        n.onclick = () => {
-          window.focus();
-          location.href = `incident-details.html?id=${encodeURIComponent(incidentId)}`;
-        };
+      const reg = await ensureServiceWorkerReady();
+      if (reg && reg.showNotification) {
+        await reg.showNotification(title, notifOpts);
+        shownViaSw = true;
       }
     } catch {
-      // Ignore notification errors in restricted contexts
+      shownViaSw = false;
+    }
+    if (!shownViaSw) {
+      try {
+        const n = new Notification(title, notifOpts);
+        if (incidentId) {
+          n.onclick = () => {
+            window.focus();
+            location.href = `incident-details.html?id=${encodeURIComponent(incidentId)}`;
+          };
+        }
+      } catch {
+        // Ignore notification errors in restricted contexts
+      }
     }
   }
 }
 
   if (user && !window.__sgEventsConnected) {
     window.__sgEventsConnected = true;
-    (async () => {
-      try {
-        if ('Notification' in window && Notification.permission === 'granted') {
-          registerFcmPush().catch(() => {});
-        }
-        const [{ eventToken }, notifPrefs] = await Promise.all([
-          api('/api/events/token', { method: 'POST', body: '{}' }),
-          api('/api/settings/notifications').catch(() => ({ settings: { enabled: true, vibration: true, flashing: false } }))
-        ]);
-        const es = new EventSource(`${API_BASE}/api/events?et=${encodeURIComponent(eventToken)}`);
-        window.addEventListener('beforeunload', () => es.close());
-        es.addEventListener('incident:created', (ev) => {
-          let inc = null;
-          try { inc = JSON.parse(ev.data)?.incident; } catch {}
-          if (!inc) return;
-          const prefs = notifPrefs?.settings || { enabled: true, vibration: true, flashing: false };
-          triggerLocalAlertFeedback({
-            title: `StoreGuard Alert: ${inc.activityLabel}`,
-            body: `${inc.cameraName} (${inc.cameraLocation})`,
-            incidentId: inc.id,
-            prefs
-          });
-          if (page === 'home' || page === 'incidents') {
-            render().catch(() => {});
-          }
-        });
-      } catch {
-        // Ignore SSE fallback if offline
+    window.__sgUserId = user.id;
+    window.__sgNotifPrefs = { enabled: true, vibration: true, flashing: true };
+
+    const handleIncomingIncident = (inc) => {
+      if (!inc || !inc.id || inc.isSample) return;
+      const prefs = window.__sgNotifPrefs || { enabled: true, vibration: true, flashing: true };
+      triggerLocalAlertFeedback({
+        title: `StoreGuard Alert: ${inc.activityLabel}`,
+        body: `${inc.cameraName}${inc.cameraLocation ? ` (${inc.cameraLocation})` : ''}${inc.confidenceScore != null ? ` · ${Math.round(inc.confidenceScore * 100)}%` : ''}`,
+        incidentId: inc.id,
+        snapshotUrl: inc.snapshotUrl || '',
+        userId: user.id,
+        prefs
+      });
+      if (page === 'home' || page === 'incidents') {
+        render().catch(() => {});
       }
+    };
+
+    (async () => {
+      ensureServiceWorkerReady().catch(() => {});
+      if ('Notification' in window && Notification.permission === 'granted') {
+        registerFcmPush().catch(() => {});
+      }
+      try {
+        const notifPrefs = await api('/api/settings/notifications');
+        if (notifPrefs?.settings) {
+          window.__sgNotifPrefs = {
+            ...notifPrefs.settings,
+            flashing: true
+          };
+        }
+      } catch {
+        // Keep defaults
+      }
+
+      let activeEs = null;
+      let stopped = false;
+      const connectSse = async () => {
+        if (stopped) return;
+        try {
+          const { eventToken } = await api('/api/events/token', { method: 'POST', body: '{}' });
+          if (stopped) return;
+          activeEs = new EventSource(`${API_BASE}/api/events?et=${encodeURIComponent(eventToken)}`);
+          activeEs.addEventListener('incident:created', (ev) => {
+            let inc = null;
+            try { inc = JSON.parse(ev.data)?.incident; } catch {}
+            handleIncomingIncident(inc);
+          });
+          activeEs.onerror = () => {
+            try { activeEs?.close(); } catch {}
+            activeEs = null;
+            if (!stopped) setTimeout(connectSse, 5000);
+          };
+        } catch {
+          if (!stopped) setTimeout(connectSse, 6000);
+        }
+      };
+      connectSse();
+
+      const syncNotifications = async () => {
+        if (stopped) return;
+        try {
+          const [notifRes, prefsRes] = await Promise.all([
+            api('/api/notifications'),
+            api('/api/settings/notifications').catch(() => null)
+          ]);
+          if (prefsRes?.settings) {
+            window.__sgNotifPrefs = { ...prefsRes.settings, flashing: true };
+          }
+          const nowMs = Date.now();
+          const list = Array.isArray(notifRes?.notifications) ? notifRes.notifications : [];
+          for (const n of list) {
+            if (!n.incidentId || n.isRead) continue;
+            const ageMs = nowMs - Date.parse(n.createdAt || '');
+            if (Number.isNaN(ageMs) || ageMs > 10 * 60 * 1000) continue;
+            if (wasIncidentAlerted(user.id, n.incidentId)) continue;
+            handleIncomingIncident({
+              id: n.incidentId,
+              activityLabel: n.activityLabel || n.title.replace(/^Review requested:\s*/i, ''),
+              cameraName: n.cameraName || 'Store Camera',
+              cameraLocation: n.cameraLocation || '',
+              confidenceScore: n.confidenceScore,
+              snapshotUrl: n.snapshotUrl || '',
+              isSample: false
+            });
+            break;
+          }
+        } catch {
+          // Ignore transient poll errors
+        }
+      };
+      syncNotifications();
+      const pollId = setInterval(syncNotifications, 4000);
+      window.addEventListener('beforeunload', () => {
+        stopped = true;
+        clearInterval(pollId);
+        try { activeEs?.close(); } catch {}
+      });
     })();
   }
 
@@ -685,6 +886,18 @@ function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { ena
         ? `${summary.cameraCount} camera${summary.cameraCount > 1 ? 's' : ''} configured (offline/unreachable)`
         : 'No cameras connected';
 
+    const audioLocked = !sharedAudioCtx || sharedAudioCtx.state !== 'running';
+    const notifPending = 'Notification' in window && Notification.permission === 'default';
+    const alertSetupHtml = (audioLocked || notifPending)
+      ? `<div class="alert-enable-bar" id="alertEnableBar">
+           <div>
+             <strong>Enable live alert buzzer & notifications</strong>
+             <span>Tap once on this device so alerts ring out loud automatically.</span>
+           </div>
+           <button class="btn btn-sm" id="enableLiveAlertsBtn" type="button" style="width:auto;white-space:nowrap">Enable</button>
+         </div>`
+      : '';
+
     const notifHtml = notifData.notifications.length
       ? `<section class="list-card" style="padding:12px">
            <div class="staff-heading" style="margin-bottom:8px">
@@ -693,6 +906,7 @@ function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { ena
            </div>
            ${notifData.notifications.slice(0, 3).map(n => `
              <a class="menu-row" style="min-height:auto;padding:10px 0" href="incident-details.html?id=${encodeURIComponent(n.incidentId)}">
+               ${n.snapshotUrl ? `<img class="alert-thumb" src="${esc(API_BASE + n.snapshotUrl)}" data-auth-src="${esc(n.snapshotUrl)}" alt="Alert frame">` : ''}
                <span class="menu-copy">
                  <strong>${esc(n.title)}</strong>
                  <small>${esc(n.message)}</small>
@@ -722,6 +936,7 @@ function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { ena
 
     setPage(`${header('Home', store.name || '')}
       <main class="content">
+        ${alertSetupHtml}
         <div class="header-status"><span class="dot ${hasConnected ? 'ok' : ''}"></span>${esc(cameraStatus)}</div>
         <div class="stats">
           <div class="stat"><strong>${summary.cameraCount}</strong>Cameras</div>
@@ -732,6 +947,22 @@ function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { ena
         ${cameraCard}
       </main>
       ${nav('home')}`);
+    hydrateProtectedImages();
+
+    const enableLiveBtn = $('#enableLiveAlertsBtn');
+    if (enableLiveBtn) {
+      enableLiveBtn.onclick = async () => {
+        unlockAlertAudio();
+        await playAlertBuzzer();
+        const perm = await ensureNotificationPermission();
+        if (perm === 'granted') {
+          ensureServiceWorkerReady().catch(() => {});
+          registerFcmPush({ interactive: false }).catch(() => {});
+        }
+        $('#alertEnableBar')?.remove();
+        toast(perm === 'granted' ? 'Live buzzer & notifications enabled on this device.' : 'Live buzzer sound enabled.');
+      };
+    }
 
     const markBtn = $('#markReadBtn');
     if (markBtn) {
@@ -745,6 +976,17 @@ function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { ena
 
   if (page === 'incidents') {
     const { incidents } = await api('/api/incidents');
+    const audioLocked = !sharedAudioCtx || sharedAudioCtx.state !== 'running';
+    const notifPending = 'Notification' in window && Notification.permission === 'default';
+    const alertSetupHtml = (audioLocked || notifPending)
+      ? `<div class="alert-enable-bar" id="alertEnableBar">
+           <div>
+             <strong>Enable live alert buzzer & notifications</strong>
+             <span>Tap once so incoming alerts sound immediately on this device.</span>
+           </div>
+           <button class="btn btn-sm" id="enableLiveAlertsBtn" type="button" style="width:auto;white-space:nowrap">Enable</button>
+         </div>`
+      : '';
     const body = incidents.length
       ? incidents.map(inc => {
           const badgeClass = inc.status === 'reviewed' ? '' : 'warn';
@@ -757,14 +999,30 @@ function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { ena
             <h2>${esc(inc.activityLabel)}</h2>
             <p class="muted">${esc(inc.cameraName)} · ${esc(inc.cameraLocation)}${esc(conf)}</p>
             <p class="muted">${inc.isSample ? 'Example timestamp' : 'Detected'}: ${esc(formatTime(inc.occurredAt))}</p>
+            ${inc.snapshotUrl ? `<img class="incident-thumb" src="${esc(API_BASE + inc.snapshotUrl)}" data-auth-src="${esc(inc.snapshotUrl)}" alt="Detected frame">` : ''}
             <p class="note">${inc.isSample ? 'Sample record for demonstration. ' : ''}Review the activity and context; an AI alert is not proof of wrongdoing.</p>
           </a>`;
         }).join('')
       : empty('incidents', 'No incidents recorded', 'No alerts have been flagged for review yet.', '', '');
 
     setPage(`${header('Incidents', 'Alerts from your cameras')}
-      <main class="content">${body}</main>
+      <main class="content">${alertSetupHtml}${body}</main>
       ${nav('incidents')}`);
+    hydrateProtectedImages();
+    const enableLiveBtn = $('#enableLiveAlertsBtn');
+    if (enableLiveBtn) {
+      enableLiveBtn.onclick = async () => {
+        unlockAlertAudio();
+        await playAlertBuzzer();
+        const perm = await ensureNotificationPermission();
+        if (perm === 'granted') {
+          ensureServiceWorkerReady().catch(() => {});
+          registerFcmPush({ interactive: false }).catch(() => {});
+        }
+        $('#alertEnableBar')?.remove();
+        toast(perm === 'granted' ? 'Live buzzer & notifications enabled on this device.' : 'Live buzzer sound enabled.');
+      };
+    }
     return;
   }
 
@@ -984,15 +1242,17 @@ function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { ena
           const data = await resp.json();
           if (!resp.ok) throw new Error(data?.error || `Upload failed (${resp.status})`);
 
-          if (data.alertTriggered) {
-            const prefs = notifRes?.settings || { enabled: true, vibration: true, flashing: true };
-            triggerLocalAlertFeedback({
-              title: `StoreGuard Alert: ${data.activityLabel}`,
-              body: `Detected in ${file.name} (${Math.round((data.confidenceScore || 0) * 100)}%)`,
-              incidentId: data.incident?.id || '',
-              prefs: { ...prefs, enabled: true, flashing: true }
-            });
-          } else {
+        if (data.alertTriggered) {
+          const prefs = notifRes?.settings || { enabled: true, vibration: true, flashing: true };
+          triggerLocalAlertFeedback({
+            title: `StoreGuard Alert: ${data.activityLabel}`,
+            body: `Detected in ${file.name} (${Math.round((data.confidenceScore || 0) * 100)}%)`,
+            incidentId: data.incident?.id || '',
+            snapshotUrl: data.incident?.snapshotUrl || '',
+            userId: user.id,
+            prefs: { ...prefs, enabled: true, flashing: true }
+          });
+        } else {
             toast(data.message);
           }
 
@@ -1965,23 +2225,29 @@ function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { ena
       ${nav('profile')}`);
 
     $('#enableBrowserNotifBtn').onclick = async () => {
+      unlockAlertAudio();
       const p = await ensureNotificationPermission();
       $('#browserPermLabel').textContent = `Status: ${p}`;
+      if (p === 'granted') {
+        ensureServiceWorkerReady().catch(() => {});
+      }
       const pushStatus = p === 'granted' ? await registerFcmPush({ interactive: true }) : p;
       toast(
         pushStatus === 'registered'
           ? 'Browser & closed-tab push notifications enabled.'
           : p === 'granted'
-            ? 'Browser notifications enabled (closed-tab push requires FIREBASE_VAPID_KEY).'
+            ? 'Browser & mobile notifications enabled.'
             : `Permission status: ${p}`
       );
     };
 
     $('#saveNotifBtn').onclick = async () => {
+      unlockAlertAudio();
       try {
         if ($('#nEnabled').checked) {
           const p = await ensureNotificationPermission();
           if (p === 'granted') {
+            ensureServiceWorkerReady().catch(() => {});
             await registerFcmPush({ interactive: false });
           }
         }
@@ -1993,6 +2259,9 @@ function triggerLocalAlertFeedback({ title, body, incidentId = '', prefs = { ena
             flashing: $('#nFlash').checked
           })
         });
+        if (res.settings) {
+          window.__sgNotifPrefs = { ...res.settings, flashing: true };
+        }
         toast(res.message);
       } catch (err) {
         toast(err.message);

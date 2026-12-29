@@ -124,9 +124,18 @@ export function registerIncidentRoutes(router) {
   router.add('GET', '/api/notifications', async (ctx, req, res) => {
     const { user } = requireAuth(ctx, req);
     const rows = ctx.db.prepare(`
-      SELECT * FROM notifications
-      WHERE user_id = ? AND store_id = ?
-      ORDER BY created_at DESC LIMIT 50
+      SELECT
+        n.*,
+        i.snapshot_filename,
+        i.clip_filename,
+        i.activity_label,
+        i.confidence_score,
+        i.camera_name,
+        i.camera_location
+      FROM notifications n
+      LEFT JOIN incidents i ON i.id = n.incident_id
+      WHERE n.user_id = ? AND n.store_id = ?
+      ORDER BY n.created_at DESC LIMIT 50
     `).all(user.id, user.storeId);
 
     sendJson(res, 200, {
@@ -136,6 +145,12 @@ export function registerIncidentRoutes(router) {
         incidentId: r.incident_id,
         title: r.title,
         message: r.message,
+        activityLabel: r.activity_label || '',
+        confidenceScore: r.confidence_score ?? null,
+        cameraName: r.camera_name || '',
+        cameraLocation: r.camera_location || '',
+        snapshotUrl: r.snapshot_filename ? `/api/evidence/${encodeURIComponent(r.snapshot_filename)}` : null,
+        clipUrl: r.clip_filename ? `/api/evidence/${encodeURIComponent(r.clip_filename)}` : null,
         isRead: Boolean(r.is_read),
         createdAt: r.created_at
       }))
