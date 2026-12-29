@@ -1,0 +1,16 @@
+.git
+.env
+*.pem
+*.key
+firebase-service-account.json
+*firebase-adminsdk*.json
+data/
+node_modules/
+ai-worker/.venv/
+ai-worker/__pycache__/
+ai-worker/.ultralytics/
+ai-worker/datasets/
+ai-worker/models/yolov8n.pt
+ai-worker/models/yolov8n-pose.pt
+*.zip
+*.log

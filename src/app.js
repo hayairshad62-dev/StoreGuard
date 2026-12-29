@@ -25,6 +25,7 @@ const STATIC_MIME = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -179,9 +180,19 @@ export function createApp(configOverrides = {}) {
         allowedAppOrigin = '';
       }
     }
+    let isSameHostOrigin = false;
+    if (origin && req.headers.host) {
+      try {
+        isSameHostOrigin = new URL(origin).host === req.headers.host;
+      } catch {
+        isSameHostOrigin = false;
+      }
+    }
     if (
       origin &&
-      (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) || (allowedAppOrigin && origin === allowedAppOrigin))
+      (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+        isSameHostOrigin ||
+        (allowedAppOrigin && origin === allowedAppOrigin))
     ) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');

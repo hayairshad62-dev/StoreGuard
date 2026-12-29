@@ -55,6 +55,10 @@ An AI-generated alert is a prompt for human review, never proof of wrongdoing.
 2. Paste it into `.env` as `FIREBASE_VAPID_KEY=...` and restart StoreGuard AI.
 3. Open **Profile → Settings → Notification settings** and click **Allow** (or **Save preferences**). StoreGuard registers `/firebase-messaging-sw.js` and saves your browser's FCM token so alerts arrive even when the StoreGuard tab is closed.
 
+## Installable Web App (PWA) & Cloud Hosting
+- StoreGuard AI includes `public/manifest.webmanifest` and app icons (`public/icons/icon-192.png`, `public/icons/icon-512.png`), so when opened over `https://` or `http://localhost:3000` you can install it directly as a standalone desktop or mobile Web App (**Install StoreGuard AI** / **Add to Home screen**).
+- **24/7 Cloud Deployment (Docker):** A production `Dockerfile` is included for Docker hosts such as Hugging Face Spaces (Docker SDK, `port 7860`, 2+ GB RAM), Render, or Railway directly from GitHub. Set your environment secrets (Firebase, SMTP, `COOKIE_SECURE=true`, `TRUST_PROXY=true`) in your host's Secrets/Environment Variables panel.
+
 ## Firestore Sync & Public HTTPS Access
 1. **Cloud backup (optional):** Enable **Cloud Firestore** in Firebase Console, then set `FIREBASE_SYNC_FIRESTORE=true` in `.env`.
 2. **SMS OTP (optional):** Add `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` in `.env`.
