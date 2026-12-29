@@ -1,0 +1,19 @@
+{
+  "name": "storeguard-ai-backend",
+  "version": "1.0.0",
+  "description": "StoreGuard AI backend API and static frontend server for CCTV incident review and store access management.",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "firebase-admin": "^14.5.1",
+    "nodemailer": "^10.6.4"
+  }
+}

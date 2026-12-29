@@ -1,0 +1,32 @@
+# Secrets & environment config (keep local only; use .env.example as template)
+.env
+*.pem
+*.key
+firebase-service-account.json
+*firebase-adminsdk*.json
+
+# Local SQLite database, secret encryption key, and recorded evidence
+data/
+
+# Dependencies & Python virtual environment
+node_modules/
+ai-worker/.venv/
+ai-worker/__pycache__/
+ai-worker/.ultralytics/
+**/__pycache__/
+*.pyc
+
+# Large raw/training video datasets & feature caches
+ai-worker/datasets/
+
+# Standard base YOLO weights (auto-downloaded by Ultralytics on first run)
+# Keep ai-worker/models/shoplifting_pose_lstm.pt tracked!
+ai-worker/models/yolov8n.pt
+ai-worker/models/yolov8n-pose.pt
+ai-worker/models/_smoke_test*.pt
+
+# Archives, logs & OS metadata
+*.zip
+*.log
+.DS_Store
+Thumbs.db
